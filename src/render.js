@@ -1,4 +1,6 @@
 import { beadRoad, columnChart, heatGrid, meterRow, sparkline } from "./charts.js";
+import { dieFace } from "./dice.js";
+import { fromCombo, toCombo } from "./favorites.js";
 import {
   formatClock,
   formatDuration,
@@ -72,9 +74,9 @@ export function matchesFilter(record, filter) {
 function buildTabs(activeTab) {
   const buttons = TABS.map(
     (tab) =>
-      `<button type="button" class="tab${tab.key === activeTab ? " is-active" : ""}" data-tab="${tab.key}" role="tab" aria-selected="${tab.key === activeTab}">${tab.label}</button>`,
+      `<button type="button" class="tab${tab.key === activeTab ? " is-active" : ""}" data-tab="${tab.key}" role="tab" aria-selected="${tab.key === activeTab}" id="tab-${tab.key}" aria-controls="statsPanel" tabindex="${tab.key === activeTab ? 0 : -1}">${tab.label}</button>`,
   ).join("");
-  return `<nav class="tabs" role="tablist">${buttons}</nav>`;
+  return `<div class="tabs" role="tablist" aria-label="統計分頁">${buttons}</div>`;
 }
 
 function buildOverview(stats) {
@@ -279,7 +281,7 @@ function buildPatterns(stats) {
     section("型態統計", `<ul class="meter-list">${patternRows}</ul>`, "細線為理論機率位置"),
     section("圍骰分佈", `<ul class="sum-grid">${tripleCards}</ul>`, "各點數開出豹子的次數"),
     section("特殊型態遺漏", gapCards),
-    section("點數出現次數", `<table class="data-table"><thead><tr><th>點數</th><th>0 顆</th><th>1 顆</th><th>2 顆</th><th>3 顆</th><th>至少兩顆</th></tr></thead><tbody>${stats.occurrencesByFace.map((counts, index) => `<tr><td>${index + 1}</td>${counts.map((count) => `<td>${count}</td>`).join("")}<td>${stats.doubleByFace[index]}</td></tr>`).join("")}</tbody></table>`, "僅統計完成局；至少兩顆包含豹子"),
+    section("點數出現次數", `<div class="table-scroll"><table class="data-table"><thead><tr><th>點數</th><th>0 顆</th><th>1 顆</th><th>2 顆</th><th>3 顆</th><th>至少兩顆</th></tr></thead><tbody>${stats.occurrencesByFace.map((counts, index) => `<tr><td>${index + 1}</td>${counts.map((count) => `<td>${count}</td>`).join("")}<td>${stats.doubleByFace[index]}</td></tr>`).join("")}</tbody></table></div>`, "僅統計完成局；至少兩顆包含豹子"),
     section("熱門組合（不分順序）", `<ul class="sum-grid">${stats.topPatterns.map((entry) => `<li class="sum-pill"><b>${entry.pattern}</b><span>${entry.count} 次</span></li>`).join("")}</ul>`, `三顆相異共 ${stats.distinctCount} 局`),
   ].join("");
 }
@@ -315,7 +317,7 @@ function buildTrend(stats) {
   const recentTable =
     recentRows === ""
       ? `<p class="empty small-note">尚無完成局</p>`
-      : `<table class="data-table"><thead><tr><th>局</th><th>點數</th><th>和值</th><th>大小</th><th>單雙</th><th>時間</th></tr></thead><tbody>${recentRows}</tbody></table>`;
+      : `<div class="table-scroll"><table class="data-table"><thead><tr><th>局</th><th>點數</th><th>和值</th><th>大小</th><th>單雙</th><th>時間</th></tr></thead><tbody>${recentRows}</tbody></table></div>`;
 
   return [
     section("連續紀錄", streakCards),
@@ -345,7 +347,7 @@ export function renderStatistics(container, stats, options = {}) {
       <div class="panel-head">
         <h2 class="panel-title">統計面板</h2>
       </div>
-      <p>尚無統計資料，點擊左側骰子開始記錄。</p>
+      <p>尚無統計資料，點一顆骰子開始記錄。</p>
     `;
     return;
   }
@@ -355,7 +357,7 @@ export function renderStatistics(container, stats, options = {}) {
       <h2 class="panel-title">統計面板</h2>
       ${buildTabs(activeTab)}
     </div>
-    <div class="stats-grid">${TAB_BUILDERS[activeTab](stats)}</div>
+    <div class="stats-grid" id="statsPanel" role="tabpanel" aria-labelledby="tab-${activeTab}">${TAB_BUILDERS[activeTab](stats)}</div>
   `;
 }
 
@@ -363,19 +365,14 @@ function buildFilterBar(records, activeFilter) {
   const chips = HISTORY_FILTERS.map((filter) => {
     const count = records.filter((record) => matchesFilter(record, filter.key)).length;
     const active = filter.key === activeFilter ? " is-active" : "";
-    return `<button type="button" class="chip${active}" data-filter="${filter.key}">${filter.label}<i>${count}</i></button>`;
+    return `<button type="button" class="chip${active}" data-filter="${filter.key}" aria-pressed="${filter.key === activeFilter}">${filter.label}<i>${count}</i></button>`;
   }).join("");
 
-  return `<div class="filter-bar">${chips}</div>`;
+  return `<div class="filter-bar" role="group" aria-label="篩選紀錄">${chips}</div>`;
 }
 
 function buildRecordRow(record, previousSum) {
-  const values = record.rolls
-    .map(
-      (value) =>
-        `<img class="roll-dice" src="dice/dice${value}.png" width="28" height="28" alt="${value}">`,
-    )
-    .join("");
+  const values = record.rolls.map((value) => dieFace(value, { className: "roll-dice" })).join("");
 
   if (!record.complete) {
     const empties = Array.from(
@@ -473,10 +470,10 @@ export function renderHistory(container, history, options = {}) {
 export function renderThemePicker(activeTheme) {
   const chips = THEMES.map(
     (theme) =>
-      `<button type="button" class="theme-chip${theme.key === activeTheme ? " is-active" : ""}" data-theme-key="${theme.key}" title="${theme.label}"><span class="theme-swatch swatch-${theme.key}"></span>${theme.label}</button>`,
+      `<button type="button" class="theme-chip${theme.key === activeTheme ? " is-active" : ""}" data-theme-key="${theme.key}" aria-pressed="${theme.key === activeTheme}"><span class="theme-swatch swatch-${theme.key}"></span>${theme.label}</button>`,
   ).join("");
 
-  return `<div class="theme-bar">${chips}</div>`;
+  return `<div class="theme-bar" role="group" aria-label="介面風格">${chips}</div>`;
 }
 
 export function renderStatusChip(stats) {
@@ -486,36 +483,82 @@ export function renderStatusChip(stats) {
   return `${stats.completedRounds} 局完成 · ${stats.totalRolls} 顆骰 · 平均 ${stats.averageSum.toFixed(2)} 點`;
 }
 
-export function renderCurrentRound(stats) {
-  const pending = stats.roundRecords.find((record) => !record.complete);
+function stageDie(value, index, fresh) {
+  return value === undefined
+    ? `<span class="slot empty-slot"></span>`
+    : dieFace(value, { className: `slot${fresh ? " is-fresh" : ""} tilt-${index + 1}` });
+}
 
-  if (!pending) {
-    return `
-      <h3 class="stat-heading">本局進度</h3>
-      <p class="side-empty">上一局已完成，開始新的一局吧。</p>
-    `;
+export function renderCurrentRound(stats, { fresh = false } = {}) {
+  const record = stats.roundRecords.at(-1);
+  const rolls = record?.rolls ?? [];
+  const partial = rolls.reduce((total, value) => total + value, 0);
+  const complete = record?.complete === true;
+
+  // A repeated round lands together; a single die only animates itself.
+  const landed = (index) => fresh && (complete || index === rolls.length - 1);
+  const dice = Array.from({ length: 3 }, (_value, index) => stageDie(rolls[index], index, landed(index))).join("");
+  const seal = complete
+    ? `<span class="seal ${formatOutcomeClass(record.outcome)}${fresh ? " is-fresh" : ""}">${formatOutcomeLabel(record.outcome)}</span>`
+    : "";
+
+  let caption = "擲出第一顆骰子，開始新的一局吧。";
+  if (complete) {
+    caption = `第 ${record.index} 局完成，開始新的一局吧。`;
+  } else if (record) {
+    caption = `第 ${record.index} 局 · 已投 ${rolls.length}/3 · 目前累計 ${partial} 點`;
   }
 
-  const slots = Array.from({ length: 3 }, (_value, index) => {
-    const value = pending.rolls[index];
-    return value === undefined
-      ? `<span class="slot empty-slot">?</span>`
-      : `<span class="slot"><img src="dice/dice${value}.png" width="34" height="34" alt="${value}"></span>`;
-  }).join("");
+  return `
+    <h2 class="visually-hidden">本局進度</h2>
+    <div class="bowl"><div class="slot-row">${dice}</div>${seal}</div>
+    <p class="stage-total"><b>${record ? partial : "–"}</b> 點</p>
+    <p class="stage-caption">${caption}</p>
+  `;
+}
 
-  const partial = pending.rolls.reduce((total, value) => total + value, 0);
+export function renderRollStatus(stats) {
+  const record = stats.roundRecords.at(-1);
+  if (!record) {
+    return "等待第一顆骰子";
+  }
+  const rolls = record.rolls.join("、");
+  return record.complete
+    ? `第 ${record.index} 局：${rolls}，${record.analysis.sum} 點，${formatOutcomeLabel(record.outcome)}`
+    : `第 ${record.index} 局：${rolls}，還有 ${3 - record.rolls.length} 顆`;
+}
+
+function miniDice(rolls) {
+  return `<span class="mini-dice">${rolls.map((value) => dieFace(value, { decorative: true })).join("")}</span>`;
+}
+
+export function renderQuickRounds(stats, favorites) {
+  const last = stats.roundRecords.at(-1);
+  const ready = last?.complete === true;
+  const pending = last !== undefined && !ready;
+  const saved = ready && favorites.includes(toCombo(last.rolls));
+  const items = favorites
+    .map((combo) => {
+      const rolls = fromCombo(combo);
+      const name = rolls.join("、");
+      return `<li><button type="button" data-favorite="${combo}" aria-label="記錄常用組合 ${name}"${pending ? " disabled" : ""}>${miniDice(rolls)}</button><button type="button" data-unfavorite="${combo}" aria-label="移除常用組合 ${name}">×</button></li>`;
+    })
+    .join("");
 
   return `
-    <h3 class="stat-heading">本局進度</h3>
-    <div class="slot-row">${slots}</div>
-    <p class="stat-note">第 ${pending.index} 局 · 已投 ${pending.rolls.length}/3 · 目前累計 ${partial} 點</p>
+    <div class="quick-actions">
+      <button type="button" data-quick="repeat" aria-keyshortcuts="R"${ready ? ` aria-label="重複上一局 ${last.rolls.join("、")}"` : ""}${ready ? "" : " disabled"}>重複上一局${ready ? miniDice(last.rolls) : ""}</button>
+      <button type="button" data-quick="favorite" aria-pressed="${saved}"${ready ? "" : " disabled"}>收藏組合</button>
+    </div>
+    ${items === "" ? "" : `<ul class="favorites" aria-label="常用組合">${items}</ul>`}
+    ${pending ? `<p class="hint">完成這一局後，就能一次記錄整局。</p>` : ""}
   `;
 }
 
 export function renderQuickStats(stats) {
   if (stats.completedRounds === 0) {
     return `
-      <h3 class="stat-heading">即時快覽</h3>
+      <h2 class="stat-heading">即時快覽</h2>
       <p class="side-empty">完成一局後顯示即時指標。</p>
     `;
   }
@@ -528,7 +571,7 @@ export function renderQuickStats(stats) {
   ].join("");
 
   return `
-    <h3 class="stat-heading">即時快覽</h3>
+    <h2 class="stat-heading">即時快覽</h2>
     <div class="stat-grid">${cards}</div>
   `;
 }
