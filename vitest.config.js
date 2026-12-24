@@ -5,7 +5,6 @@ export default defineConfig({
     environment: "jsdom",
     coverage: {
       provider: "v8",
-      all: true,
       include: ["src/**/*.js"],
       exclude: ["src/main.js"],
       reporter: ["text", "html"],

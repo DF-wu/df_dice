@@ -3,6 +3,17 @@ import { normalizeHistory } from "./history.js";
 export const SESSION_STORAGE_KEY = "dice_sessions_v3";
 export const PREVIOUS_STORAGE_KEY = "df_dice_state_v2";
 
+// Raised only when the browser refuses a read, so callers can tell it from bad data.
+export class StorageReadError extends Error {}
+
+export function readStored(storage, key) {
+  try {
+    return storage.getItem(key);
+  } catch (cause) {
+    throw new StorageReadError("Browser storage cannot be read.", { cause });
+  }
+}
+
 function requireValid(condition) {
   if (!condition) throw new Error("Invalid dice backup.");
 }
@@ -114,17 +125,17 @@ export function mergeBackup(state, raw) {
 
 export function loadSessions(storage, historyKey) {
   if (!storage) return emptyState();
-  const saved = storage.getItem(SESSION_STORAGE_KEY);
+  const saved = readStored(storage, SESSION_STORAGE_KEY);
   if (saved !== null) return parseBackup(JSON.parse(saved));
-  const previous = storage.getItem(PREVIOUS_STORAGE_KEY);
-  const legacy = storage.getItem(historyKey);
+  const previous = readStored(storage, PREVIOUS_STORAGE_KEY);
+  const legacy = readStored(storage, historyKey);
   const source = previous ?? legacy;
   if (source === null) return emptyState();
   const state = parseBackup(JSON.parse(source));
   const sourceKey = previous === null ? historyKey : PREVIOUS_STORAGE_KEY;
   // Keep the source and a recovery copy; only a validated canonical save is accepted.
-  if (storage.getItem(`${sourceKey}_backup`) === null) storage.setItem(`${sourceKey}_backup`, source);
+  if (readStored(storage, `${sourceKey}_backup`) === null) storage.setItem(`${sourceKey}_backup`, source);
   storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(state));
-  requireValid(storage.getItem(SESSION_STORAGE_KEY) === JSON.stringify(state));
+  requireValid(readStored(storage, SESSION_STORAGE_KEY) === JSON.stringify(state));
   return state;
 }

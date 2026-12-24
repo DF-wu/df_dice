@@ -1,11 +1,23 @@
-import { emptyState, loadSessions, mergeBackup, newSession, SESSION_STORAGE_KEY } from "./sessions.js";
+import {
+  emptyState,
+  loadSessions,
+  mergeBackup,
+  newSession,
+  readStored,
+  SESSION_STORAGE_KEY,
+  StorageReadError,
+} from "./sessions.js";
+import { dieFace, DIE_VALUES } from "./dice.js";
 import { downloadText, toCsvText, toJsonText, toSummaryText } from "./export.js";
-import { addRoll, DIE_MAX, DIE_MIN, normalizeHistory, undoLastRoll } from "./history.js";
+import { FAVORITES_LIMIT, FAVORITES_STORAGE_KEY, fromCombo, parseFavorites, toCombo } from "./favorites.js";
+import { addRoll, isRoundComplete, normalizeHistory, undoLastRoll } from "./history.js";
 import {
   HISTORY_FILTERS,
   renderCurrentRound,
   renderHistory,
+  renderQuickRounds,
   renderQuickStats,
+  renderRollStatus,
   renderStatistics,
   renderStatusChip,
   renderThemePicker,
@@ -17,7 +29,39 @@ import { calculateStatistics } from "./stats.js";
 export const STORAGE_KEY = "dice_history";
 export const UI_STORAGE_KEY = "dice_ui";
 
+const RECOVERY_NOTE = "讀取失敗，原始資料已保留；請先備份瀏覽器儲存資料再繼續。";
+const TEMPORARY_NOTICE =
+  "瀏覽器不允許讀取儲存空間，這次的紀錄只留在這個分頁，關閉後就會消失。需要保留請匯出 JSON；原本存過的資料沒有變更。";
+const RECOVERY_NOTICE = "已存紀錄無法讀取，記錄功能已暫停。原始資料沒有變更，請先備份瀏覽器儲存資料再處理。";
+
+// Attributes that identify a control across re-renders, so keyboard focus can return to it.
+const FOCUS_ATTRIBUTES = [
+  "data-tab",
+  "data-filter",
+  "data-theme-key",
+  "data-delete-round",
+  "data-quick",
+  "data-favorite",
+  "data-unfavorite",
+];
+
 const DEFAULT_UI = { activeTab: "overview", filter: "all", theme: DEFAULT_THEME };
+
+// Browsers may throw from the localStorage getter itself. Hand back a storage whose
+// reads fail, so startup takes the same path as any other denied read.
+export function openStorage(view) {
+  try {
+    if (view.localStorage) {
+      return view.localStorage;
+    }
+  } catch {
+    // Fall through to the unreadable storage.
+  }
+  const deny = () => {
+    throw new Error("Browser storage is unavailable.");
+  };
+  return { getItem: deny, setItem: deny, removeItem: deny };
+}
 
 function readJson(storage, key) {
   if (!storage) {
@@ -36,8 +80,16 @@ function readJson(storage, key) {
   }
 }
 
-function parseStoredUi(storage, key) {
-  const raw = readJson(storage, key);
+// A preference that cannot be read is never written, so the stored value survives.
+function openPreference(storage, key) {
+  try {
+    return { value: readJson(storage, key), readable: true, write: (value) => writeJson(storage, key, value) };
+  } catch {
+    return { value: null, readable: false, write: () => {} };
+  }
+}
+
+function parseUi(raw) {
   if (!raw || typeof raw !== "object") {
     return { ...DEFAULT_UI };
   }
@@ -78,22 +130,14 @@ function setHtml(element, html) {
 function createDiceButtons(panel, doc, onAdd) {
   panel.innerHTML = "";
 
-  for (let value = DIE_MIN; value <= DIE_MAX; value += 1) {
+  for (const value of DIE_VALUES) {
     const button = doc.createElement("button");
     button.type = "button";
     button.className = "dice";
     button.dataset.value = String(value);
     button.setAttribute("aria-label", `記錄骰子 ${value}`);
-
-    const image = doc.createElement("img");
-    image.src = `dice/dice${value}.png`;
-    image.alt = `骰子 ${value}`;
-
-    const label = doc.createElement("span");
-    label.className = "dice-value";
-    label.textContent = `${value} 點`;
-
-    button.append(image, label);
+    button.setAttribute("aria-keyshortcuts", String(value));
+    button.innerHTML = dieFace(value, { decorative: true });
     button.addEventListener("click", () => onAdd(value));
     panel.appendChild(button);
   }
@@ -127,18 +171,33 @@ export function createDiceApp({
   const quickStatsPanel = document.querySelector(".quick-stats");
   const exportNote = document.getElementById("exportNote");
   const themeBar = document.getElementById("themeBar");
+  const quickRounds = document.querySelector(".quick-rounds");
+  const rollStatus = document.getElementById("rollStatus");
+  const restoreButton = document.getElementById("btnRestore");
+  const storageNotice = document.getElementById("storageNotice");
 
+  let lastNote = "";
+  let restorable = null;
+  let temporary = false;
   let state;
   let savedCanonical = null;
   let loadFailed = false;
   try {
     state = loadSessions(storage, storageKey);
-    savedCanonical = storage?.getItem(SESSION_STORAGE_KEY) ?? null;
-  } catch {
+    savedCanonical = storage ? readStored(storage, SESSION_STORAGE_KEY) : null;
+  } catch (error) {
     state = emptyState();
-    loadFailed = true;
-    note("讀取失敗，原始資料已保留；請先備份瀏覽器儲存資料再繼續。");
+    if (error instanceof StorageReadError) {
+      temporary = true;
+      showStorageNotice(TEMPORARY_NOTICE);
+    } else {
+      loadFailed = true;
+      showStorageNotice(RECOVERY_NOTICE);
+      note(RECOVERY_NOTE);
+    }
   }
+  // Temporary records stay in memory: nothing may overwrite data that could not be read.
+  const recordStorage = temporary ? null : storage;
   let history = activeSession().history;
   const sessionSelect = document.getElementById("sessionSelect");
   const sessionName = document.getElementById("sessionName");
@@ -148,15 +207,15 @@ export function createDiceApp({
     return state.sessions.find((session) => session.id === state.activeSessionId);
   }
 
-  function save(next) {
-    if (loadFailed) { note("讀取失敗，原始資料已保留；請先備份瀏覽器儲存資料再繼續。"); return false; }
+  function save(next, options) {
+    if (loadFailed) { note(RECOVERY_NOTE); return false; }
     try {
-      if (storage && storage.getItem(SESSION_STORAGE_KEY) !== savedCanonical) {
+      if (recordStorage && recordStorage.getItem(SESSION_STORAGE_KEY) !== savedCanonical) {
         note("資料已在其他分頁變更，請重新載入後再操作。");
         return false;
       }
       const serialized = JSON.stringify(next);
-      storage?.setItem(SESSION_STORAGE_KEY, serialized);
+      recordStorage?.setItem(SESSION_STORAGE_KEY, serialized);
       savedCanonical = serialized;
     } catch {
       note("儲存失敗，原有資料未變更");
@@ -164,18 +223,49 @@ export function createDiceApp({
     }
     state = next;
     history = activeSession().history;
-    renderAll();
+    offerRestore(null);
+    note("");
+    renderAll(options);
     try {
-      if (history.length === 0) removeKey(storage, storageKey);
-      else writeJson(storage, storageKey, history);
+      if (history.length === 0) removeKey(recordStorage, storageKey);
+      else writeJson(recordStorage, storageKey, history);
     } catch {
       note("主備份已儲存，舊版相容副本更新失敗");
     }
     return true;
   }
 
-  function saveHistory(nextHistory) {
-    save({ ...state, sessions: state.sessions.map((session) => session.id === state.activeSessionId ? { ...session, history: nextHistory } : session) });
+  function saveHistory(nextHistory, options) {
+    const sessions = state.sessions.map((session) =>
+      session.id === state.activeSessionId ? { ...session, history: nextHistory } : session,
+    );
+    return save({ ...state, sessions }, options);
+  }
+
+  // For changes larger than one die: keep the previous history until the next save.
+  function replaceHistory(nextHistory, message, options) {
+    const previous = history;
+    if (!saveHistory(nextHistory, options)) return;
+    offerRestore(previous);
+    if (lastNote === "") note(message);
+  }
+
+  function offerRestore(previous) {
+    restorable = previous;
+    if (restoreButton) restoreButton.hidden = previous === null;
+  }
+
+  function restore() {
+    if (restorable !== null && saveHistory(restorable)) {
+      if (lastNote === "") note("已復原");
+      dicePanel.focus();
+    }
+  }
+
+  function showStorageNotice(message) {
+    if (!storageNotice) return;
+    storageNotice.textContent = message;
+    storageNotice.hidden = false;
   }
 
   function renderSessions() {
@@ -226,81 +316,167 @@ export function createDiceApp({
     reader.onerror = () => { note("匯入失敗，無法讀取檔案"); importInput.value = ""; };
     reader.readAsText(file);
   }
-  let ui = parseStoredUi(storage, uiStorageKey);
+
+  const uiPreference = openPreference(storage, uiStorageKey);
+  const favoritesPreference = openPreference(storage, FAVORITES_STORAGE_KEY);
+  let ui = parseUi(uiPreference.value);
+  let favorites = parseFavorites(favoritesPreference.value);
+  if (!temporary && !loadFailed && !(uiPreference.readable && favoritesPreference.readable)) {
+    note("偏好設定無法讀取，本次使用預設值，原有設定不會被覆寫");
+  }
   let stats = calculateStatistics(history);
 
-  function persistUi() {
-    writeJson(storage, uiStorageKey, ui);
+  function persist(preference, value) {
+    // The notice promises that stored data stays as it is, and that includes preferences.
+    if (temporary) return;
+    try {
+      preference.write(value);
+    } catch {
+      note("偏好設定無法儲存，只在這次使用中有效");
+    }
+  }
+
+  // Rebuilding a panel, or disabling or hiding the focused control, would drop keyboard
+  // focus to the page. Fall back to the pad itself: focusing a die would let a second
+  // Enter record it by accident.
+  function keepFocus(render) {
+    const active = document.activeElement;
+    const attribute = FOCUS_ATTRIBUTES.find((name) => active.hasAttribute(name));
+    const selector = attribute && `[${attribute}="${active.getAttribute(attribute)}"]`;
+    render();
+    if (active.isConnected && !active.disabled && !active.hidden) return;
+    const replacement = selector && document.querySelector(selector);
+    (replacement && !replacement.disabled ? replacement : dicePanel).focus();
   }
 
   function applyTheme() {
     document.documentElement.dataset.theme = ui.theme;
-    setHtml(themeBar, renderThemePicker(ui.theme));
+    keepFocus(() => setHtml(themeBar, renderThemePicker(ui.theme)));
   }
 
-  function renderAll() {
-    renderSessions();
+  function renderQuickRoundsPanel() {
+    setHtml(quickRounds, renderQuickRounds(stats, favorites));
+  }
+
+  function renderPanels({ fresh = false } = {}) {
     stats = calculateStatistics(history);
-    renderStatistics(statsDiv, stats, { activeTab: ui.activeTab });
-    renderHistory(historiesDiv, history, { filter: ui.filter, stats });
-    setHtml(statusChip, renderStatusChip(stats));
-    setHtml(currentRoundPanel, renderCurrentRound(stats));
-    setHtml(quickStatsPanel, renderQuickStats(stats));
-    undoButton.disabled = history.length === 0;
+    keepFocus(() => {
+      renderStatistics(statsDiv, stats, { activeTab: ui.activeTab });
+      renderHistory(historiesDiv, history, { filter: ui.filter, stats });
+      setHtml(statusChip, renderStatusChip(stats));
+      setHtml(currentRoundPanel, renderCurrentRound(stats, { fresh }));
+      setHtml(quickStatsPanel, renderQuickStats(stats));
+      renderQuickRoundsPanel();
+      undoButton.disabled = history.length === 0;
+      resetButton.disabled = history.length === 0;
+    });
+    if (rollStatus) rollStatus.textContent = renderRollStatus(stats);
+  }
+
+  function renderAll(options) {
+    renderSessions();
+    renderPanels(options);
   }
 
   function note(message) {
+    lastNote = message;
     if (exportNote) exportNote.textContent = message;
   }
 
   function add(value) {
-    saveHistory(addRoll(history, value, now()));
+    saveHistory(addRoll(history, value, now()), { fresh: true });
   }
 
+  function addWholeRound(rolls) {
+    if (history.length > 0 && !isRoundComplete(history.at(-1))) {
+      note("本局還沒完成，先補完或撤銷再記錄整局");
+      return;
+    }
+    const stamp = now();
+    const next = rolls.reduce((rounds, value) => addRoll(rounds, value, stamp), history);
+    replaceHistory(next, `已記錄 ${rolls.join("、")}`, { fresh: true });
+  }
+
+  function repeatLastRound() {
+    const last = history.at(-1);
+    if (last) addWholeRound(last.rolls);
+  }
+
+  function setFavorites(next) {
+    favorites = next;
+    persist(favoritesPreference, favorites);
+    keepFocus(renderQuickRoundsPanel);
+  }
+
+  function toggleFavorite(combo) {
+    if (favorites.includes(combo)) {
+      setFavorites(favorites.filter((entry) => entry !== combo));
+    } else if (favorites.length >= FAVORITES_LIMIT) {
+      note(`最多收藏 ${FAVORITES_LIMIT} 組，請先移除一組`);
+    } else {
+      setFavorites([...favorites, combo]);
+    }
+  }
+
+  // Nothing to undo or clear means nothing to save, so an offered restore stays available.
   function undo() {
+    if (history.length === 0) return;
     saveHistory(undoLastRoll(history));
   }
 
   function reset() {
-    saveHistory([]);
+    if (history.length === 0) return;
+    replaceHistory([], "已清空這個對局");
   }
 
   function setTab(tab) {
     ui = { ...ui, activeTab: tab };
-    persistUi();
-    renderAll();
+    persist(uiPreference, ui);
+    renderPanels();
   }
 
   function setFilter(filter) {
     ui = { ...ui, filter };
-    persistUi();
-    renderAll();
+    persist(uiPreference, ui);
+    renderPanels();
   }
 
   function setTheme(theme) {
     ui = { ...ui, theme };
-    persistUi();
+    persist(uiPreference, ui);
     applyTheme();
   }
 
+  // An empty file made while stored data is unreadable could be mistaken for a backup.
+  function exportBlocked() {
+    if (loadFailed) {
+      note(RECOVERY_NOTE);
+    } else if (temporary && state.sessions.every((session) => session.history.length === 0)) {
+      note("這個分頁還沒有紀錄可以匯出");
+    } else {
+      return false;
+    }
+    return true;
+  }
+
   function exportJson() {
-    if (loadFailed) return note("讀取失敗，原始資料已保留；請先備份瀏覽器儲存資料再繼續。");
+    if (exportBlocked()) return;
     downloader(document, "dice-history.json", toJsonText(state), "application/json");
     note(`已匯出 ${history.length} 局 JSON`);
   }
 
   function exportCsv() {
-    if (loadFailed) return note("讀取失敗，原始資料已保留；請先備份瀏覽器儲存資料再繼續。");
+    if (exportBlocked()) return;
     downloader(document, "dice-history.csv", toCsvText(stats, activeSession().name), "text/csv");
     note(`已匯出 ${stats.roundRecords.length} 列 CSV`);
   }
 
   function copySummary() {
-    if (loadFailed) return note("讀取失敗，原始資料已保留；請先備份瀏覽器儲存資料再繼續。");
+    if (exportBlocked()) return;
     const text = toSummaryText(stats);
     if (clipboard) {
-      clipboard.writeText(text);
       note("統計摘要已複製到剪貼簿");
+      Promise.resolve(clipboard.writeText(text)).catch(() => note("無法複製，請改用匯出功能"));
       return text;
     }
     note("此環境不支援剪貼簿，請改用匯出功能");
@@ -314,10 +490,33 @@ export function createDiceApp({
     }
   }
 
+  function onStatsKeyDown(event) {
+    const current = TABS.findIndex((tab) => tab.key === event.target.dataset.tab);
+    const target = {
+      ArrowLeft: (current + TABS.length - 1) % TABS.length,
+      ArrowRight: (current + 1) % TABS.length,
+      Home: 0,
+      End: TABS.length - 1,
+    }[event.key];
+    if (current === -1 || target === undefined) return;
+    event.preventDefault();
+    setTab(TABS[target].key);
+    statsDiv.querySelector(`[data-tab="${TABS[target].key}"]`).focus();
+  }
+
+  function onQuickRoundsClick(event) {
+    const { quick, favorite, unfavorite } = event.target.closest("button")?.dataset ?? {};
+    if (quick === "repeat") repeatLastRound();
+    else if (quick === "favorite") toggleFavorite(toCombo(history.at(-1).rolls));
+    else if (favorite) addWholeRound(fromCombo(favorite));
+    else if (unfavorite) toggleFavorite(unfavorite);
+  }
+
   function onHistoryClick(event) {
     const deletion = event.target.closest("[data-delete-round]");
     if (deletion) {
-      saveHistory(history.filter((_round, index) => index !== Number(deletion.dataset.deleteRound)));
+      const target = Number(deletion.dataset.deleteRound);
+      replaceHistory(history.filter((_round, index) => index !== target), `已刪除第 ${target + 1} 局`);
       return;
     }
     const trigger = event.target.closest("[data-filter]");
@@ -338,10 +537,17 @@ export function createDiceApp({
       return;
     }
 
+    // A held key must not record a run of dice; holding Backspace may keep undoing.
     const value = Number(event.key);
-    if (Number.isInteger(value) && value >= DIE_MIN && value <= DIE_MAX) {
+    if (DIE_VALUES.includes(value)) {
       event.preventDefault();
-      add(value);
+      if (!event.repeat) add(value);
+      return;
+    }
+
+    if (event.key.toLowerCase() === "r" && !event.repeat) {
+      event.preventDefault();
+      repeatLastRound();
       return;
     }
 
@@ -352,11 +558,15 @@ export function createDiceApp({
   }
 
   createDiceButtons(dicePanel, document, add);
+  dicePanel.tabIndex = -1;
 
   resetButton.addEventListener("click", reset);
   undoButton.addEventListener("click", undo);
   statsDiv.addEventListener("click", onStatsClick);
+  statsDiv.addEventListener("keydown", onStatsKeyDown);
   historiesDiv.addEventListener("click", onHistoryClick);
+  bindClick(quickRounds, onQuickRoundsClick);
+  bindClick(restoreButton, restore);
   document.addEventListener("keydown", onKeyDown);
   bindClick(themeBar, onThemeClick);
   bindClick(document.getElementById("btnExportJson"), exportJson);
@@ -384,6 +594,8 @@ export function createDiceApp({
     exportJson,
     exportCsv,
     copySummary,
+    repeatLastRound,
+    getFavorites: () => [...favorites],
     getUi: () => ({ ...ui }),
     getStats: () => stats,
     getHistory: () => normalizeHistory(history),
