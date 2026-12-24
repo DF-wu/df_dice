@@ -46,7 +46,7 @@ it("repeats the last round in order with one save, by button and by key", () => 
 
   find("#btnRestore").click();
   expect(rolls()).toHaveLength(2);
-  expect(document.activeElement.className).toBe("dice");
+  expect(document.activeElement).toBe(find(".dicePanel"));
 });
 
 it("does not mix a whole round into an unfinished one", () => {
@@ -146,7 +146,7 @@ it("moves between tabs with the keyboard and keeps focus after re-rendering", ()
 
   find('[data-delete-round="1"]').focus();
   document.activeElement.click();
-  expect(document.activeElement).toBe(find(".dice"));
+  expect(document.activeElement).toBe(find(".dicePanel"));
 });
 
 it("reports a rejected clipboard write", async () => {
@@ -187,4 +187,55 @@ it("changes nothing and offers no restore when a repeat cannot be saved", () => 
   expect(rolls()).toEqual([[1, 2, 3]]);
   expect(find("#btnRestore").hidden).toBe(true);
   expect(find("#exportNote").textContent).toContain("儲存失敗");
+});
+
+it.each([
+  ["clearing all rounds", "#btnReset", [[1, 2, 3], [4, 5]]],
+  ["deleting the only round", '[data-delete-round="0"]', [[1, 2, 3]]],
+])("keeps restore available when undo is pressed on empty history after %s", (_name, action, expected) => {
+  roll(...expected.flat());
+  const before = app.getHistory();
+  find(action).click();
+  expect(app.getHistory()).toEqual([]);
+  writes.length = 0;
+
+  press(document, "Backspace");
+  press(document, "Backspace", { repeat: true });
+  app.undo();
+  app.reset();
+  expect(writes).toEqual([]);
+  expect(find("#btnRestore").hidden).toBe(false);
+
+  find("#btnRestore").click();
+  expect(app.getHistory()).toEqual(before);
+  press(document, "Backspace");
+  expect(rolls().flat()).toEqual(expected.flat().slice(0, -1));
+});
+
+it.each(['[data-quick="repeat"]', '[data-quick="favorite"]', '[data-favorite="1-2-3"]'])(
+  "moves focus to the dice pad when a digit disables %s", (selector) => {
+    roll(1, 2, 3);
+    find('[data-quick="favorite"]').click();
+    find(selector).focus();
+    press(document.activeElement, "4");
+    expect(find(selector).disabled).toBe(true);
+    expect(document.activeElement).toBe(find(".dicePanel"));
+  },
+);
+
+it.each(["#btnUndo", "#btnReset"])("moves focus to the dice pad when %s empties the history", (selector) => {
+  roll(1);
+  find(selector).focus();
+  document.activeElement.click();
+  expect(find(selector).disabled).toBe(true);
+  expect(document.activeElement).toBe(find(".dicePanel"));
+});
+
+it("moves focus to the dice pad when a digit withdraws the focused restore button", () => {
+  roll(1, 2, 3);
+  find("#btnReset").click();
+  find("#btnRestore").focus();
+  press(document.activeElement, "4");
+  expect(find("#btnRestore").hidden).toBe(true);
+  expect(document.activeElement).toBe(find(".dicePanel"));
 });

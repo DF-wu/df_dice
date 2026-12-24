@@ -258,7 +258,7 @@ export function createDiceApp({
   function restore() {
     if (restorable !== null && saveHistory(restorable)) {
       if (lastNote === "") note("已復原");
-      dicePanel.querySelector("button").focus();
+      dicePanel.focus();
     }
   }
 
@@ -327,6 +327,8 @@ export function createDiceApp({
   let stats = calculateStatistics(history);
 
   function persist(preference, value) {
+    // The notice promises that stored data stays as it is, and that includes preferences.
+    if (temporary) return;
     try {
       preference.write(value);
     } catch {
@@ -334,15 +336,17 @@ export function createDiceApp({
     }
   }
 
-  // Panels are rebuilt from HTML, which would otherwise drop keyboard focus to the page.
+  // Rebuilding a panel, or disabling or hiding the focused control, would drop keyboard
+  // focus to the page. Fall back to the pad itself: focusing a die would let a second
+  // Enter record it by accident.
   function keepFocus(render) {
     const active = document.activeElement;
     const attribute = FOCUS_ATTRIBUTES.find((name) => active.hasAttribute(name));
     const selector = attribute && `[${attribute}="${active.getAttribute(attribute)}"]`;
     render();
-    if (selector && !active.isConnected) {
-      (document.querySelector(selector) ?? dicePanel.querySelector("button")).focus();
-    }
+    if (active.isConnected && !active.disabled && !active.hidden) return;
+    const replacement = selector && document.querySelector(selector);
+    (replacement && !replacement.disabled ? replacement : dicePanel).focus();
   }
 
   function applyTheme() {
@@ -363,10 +367,10 @@ export function createDiceApp({
       setHtml(currentRoundPanel, renderCurrentRound(stats, { fresh }));
       setHtml(quickStatsPanel, renderQuickStats(stats));
       renderQuickRoundsPanel();
+      undoButton.disabled = history.length === 0;
+      resetButton.disabled = history.length === 0;
     });
     if (rollStatus) rollStatus.textContent = renderRollStatus(stats);
-    undoButton.disabled = history.length === 0;
-    resetButton.disabled = history.length === 0;
   }
 
   function renderAll(options) {
@@ -414,11 +418,14 @@ export function createDiceApp({
     }
   }
 
+  // Nothing to undo or clear means nothing to save, so an offered restore stays available.
   function undo() {
+    if (history.length === 0) return;
     saveHistory(undoLastRoll(history));
   }
 
   function reset() {
+    if (history.length === 0) return;
     replaceHistory([], "已清空這個對局");
   }
 
@@ -551,6 +558,7 @@ export function createDiceApp({
   }
 
   createDiceButtons(dicePanel, document, add);
+  dicePanel.tabIndex = -1;
 
   resetButton.addEventListener("click", reset);
   undoButton.addEventListener("click", undo);

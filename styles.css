@@ -468,8 +468,8 @@ h1 { font: 900 1.9rem/1.2 var(--serif); letter-spacing: 0.08em; }
 
 /* ── Phones and tablets: the dice pad stays under the thumb ── */
 @media (max-width: 999px) and (min-height: 560px) {
-  html { scroll-padding-bottom: 12rem; }
-  body { padding-bottom: 12rem; }
+  html { scroll-padding-bottom: calc(13.5rem + env(safe-area-inset-bottom)); }
+  body { padding-bottom: calc(13.5rem + env(safe-area-inset-bottom)); }
   .dock {
     position: fixed;
     inset: auto 0 0;

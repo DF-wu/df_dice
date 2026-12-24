@@ -166,3 +166,26 @@ it("works in a page without the storage notice element", () => {
   roll(5);
   expect(app.getHistory()[0].rolls).toEqual([5]);
 });
+
+it.each(["dice_sessions_v3", "df_dice_state_v2", "dice_history"])(
+  "reads but never writes preferences when only %s is denied", (key) => {
+    const stored = {
+      dice_ui: JSON.stringify({ activeTab: "sums", filter: "big", theme: "neon" }),
+      dice_favorites: JSON.stringify(["6-6-6"]),
+    };
+    const storage = memoryStorage(stored, (requested) => requested === key);
+    const { app } = mount(storage);
+    expect(app.getUi()).toEqual({ activeTab: "sums", filter: "big", theme: "neon" });
+    expect(app.getFavorites()).toEqual(["6-6-6"]);
+
+    roll(1, 2, 3);
+    click('[data-theme-key="paper"]');
+    click('[data-tab="faces"]');
+    click('[data-filter="small"]');
+    click('[data-quick="favorite"]');
+    expect(app.getUi()).toEqual({ activeTab: "faces", filter: "small", theme: "paper" });
+    expect(app.getFavorites()).toEqual(["6-6-6", "1-2-3"]);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(Object.fromEntries(storage.data)).toEqual(stored);
+  },
+);
